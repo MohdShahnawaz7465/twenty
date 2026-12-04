@@ -1,6 +1,9 @@
 import { type LanguageModelV4 } from '@ai-sdk/provider';
 
-import { AI_SDK_GROQ } from 'src/engine/metadata-modules/ai/ai-models/constants/ai-sdk-package.constant';
+import {
+  AI_SDK_GROQ,
+  AI_SDK_OPENAI_COMPATIBLE,
+} from 'src/engine/metadata-modules/ai/ai-models/constants/ai-sdk-package.constant';
 import { SdkProviderFactoryService } from 'src/engine/metadata-modules/ai/ai-models/services/sdk-provider-factory.service';
 
 describe('SdkProviderFactoryService', () => {
@@ -68,5 +71,68 @@ describe('SdkProviderFactoryService', () => {
     expect(url).toBe('https://api.groq.com/openai/v1/chat/completions');
     expect(assistantMessage).not.toHaveProperty('reasoning_content');
     expect(assistantMessage.reasoning).toBe('I should look it up');
+  });
+
+  it('should request streaming token usage for OpenAI-compatible providers', async () => {
+    const sseBody = [
+      'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"qwen3.5:4b","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello there"},"finish_reason":null}]}\n\n',
+      'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"qwen3.5:4b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":18,"completion_tokens":4,"total_tokens":22}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(sseBody, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+
+    const model = new SdkProviderFactoryService()
+      .createProvider('ollama', {
+        npm: AI_SDK_OPENAI_COMPATIBLE,
+        name: 'ollama',
+        baseUrl: 'http://localhost:11434/v1',
+      })
+      .createModel?.('qwen3.5:4b') as LanguageModelV4;
+
+    const { stream } = await model.doStream({
+      prompt: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: 'Say hello in two words' }],
+        },
+      ],
+    });
+
+    const parts: unknown[] = [];
+    const reader = stream.getReader();
+
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) {
+        break;
+      }
+
+      parts.push(value);
+    }
+
+    const [url, init] = fetchSpy.mock.calls[0];
+    const requestBody = JSON.parse(init?.body as string);
+
+    fetchSpy.mockRestore();
+
+    expect(url).toBe('http://localhost:11434/v1/chat/completions');
+    expect(requestBody.stream).toBe(true);
+    expect(requestBody.stream_options).toEqual({ include_usage: true });
+    expect(parts).toContainEqual(
+      expect.objectContaining({
+        type: 'finish',
+        usage: expect.objectContaining({
+          inputTokens: expect.objectContaining({ total: 18 }),
+          outputTokens: expect.objectContaining({ total: 4 }),
+        }),
+      }),
+    );
   });
 });

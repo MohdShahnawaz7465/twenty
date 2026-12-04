@@ -231,6 +231,8 @@ export class SdkProviderFactoryService {
       name: config.name ?? 'openai-compatible',
       baseURL: config.baseUrl,
       ...(config.apiKey && { apiKey: config.apiKey }),
+      // Streaming responses omit token usage without stream_options.include_usage
+      includeUsage: true,
     });
 
     return this.toProviderInstance(
