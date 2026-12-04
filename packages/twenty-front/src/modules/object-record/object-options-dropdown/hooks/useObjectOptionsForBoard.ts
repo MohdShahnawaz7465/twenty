@@ -11,11 +11,12 @@ import { type RecordField } from '@/object-record/record-field/types/RecordField
 import { type FieldMetadata } from '@/object-record/record-field/ui/types/FieldMetadata';
 import { recordIndexFieldDefinitionsState } from '@/object-record/record-index/states/recordIndexFieldDefinitionsState';
 import { type ColumnDefinition } from '@/object-record/record-table/types/ColumnDefinition';
-import { useAtomComponentStateValue } from '@/ui/utilities/state/jotai/hooks/useAtomComponentStateValue';
 import { useAtomComponentState } from '@/ui/utilities/state/jotai/hooks/useAtomComponentState';
+import { useAtomComponentStateCallbackState } from '@/ui/utilities/state/jotai/hooks/useAtomComponentStateCallbackState';
 import { useSaveCurrentViewFields } from '@/views/hooks/useSaveCurrentViewFields';
 import { mapRecordFieldToViewField } from '@/views/utils/mapRecordFieldToViewField';
 import { produce } from 'immer';
+import { useStore } from 'jotai';
 import { findByProperty, isDefined } from 'twenty-shared/utils';
 import { doNotTranslate } from 'twenty-shared/i18n';
 import { v4 } from 'uuid';
@@ -133,7 +134,8 @@ export const useObjectOptionsForBoard = ({
     ],
   );
 
-  const currentRecordFields = useAtomComponentStateValue(
+  const store = useStore();
+  const currentRecordFieldsCallbackState = useAtomComponentStateCallbackState(
     currentRecordFieldsComponentState,
     recordBoardId,
   );
@@ -149,9 +151,10 @@ export const useObjectOptionsForBoard = ({
         'fieldMetadataId' | 'isVisible'
       > & { recordFieldId?: string },
     ) => {
-      const lastPosition = currentRecordFields.toSorted(
-        sortByProperty('position', 'desc'),
-      )[0].position;
+      const currentRecordFields = store.get(currentRecordFieldsCallbackState);
+      const lastPosition =
+        currentRecordFields.toSorted(sortByProperty('position', 'desc'))?.[0]
+          ?.position ?? 0;
 
       const shouldShowFieldMetadataItem =
         updatedFieldDefinition.isVisible === true;
@@ -180,8 +183,6 @@ export const useObjectOptionsForBoard = ({
 
         upsertRecordField(recordFieldToUpsert);
 
-        saveViewFields([mapRecordFieldToViewField(recordFieldToUpsert)]);
-
         const correspondingAvailableColumnDefinition =
           availableColumnDefinitions.find(
             findByProperty(
@@ -190,27 +191,29 @@ export const useObjectOptionsForBoard = ({
             ),
           );
 
-        const modifiedRecordIndexFieldDefinitions = produce(
-          recordIndexFieldDefinitions,
-          (draftRecordIndexFieldDefinitions) => {
-            if (!isDefined(correspondingAvailableColumnDefinition)) {
-              throw new Error(
-                doNotTranslate(
-                  `correspondingAvailableColumnDefinition is not defined this should not happen.`,
-                ),
-              );
-            }
+        // TODO: remove after refactor
+        setRecordIndexFieldDefinitions((previousRecordIndexFieldDefinitions) =>
+          produce(
+            previousRecordIndexFieldDefinitions,
+            (draftRecordIndexFieldDefinitions) => {
+              if (!isDefined(correspondingAvailableColumnDefinition)) {
+                throw new Error(
+                  doNotTranslate(
+                    `correspondingAvailableColumnDefinition is not defined this should not happen.`,
+                  ),
+                );
+              }
 
-            draftRecordIndexFieldDefinitions.push({
-              ...correspondingAvailableColumnDefinition,
-              fieldMetadataId: updatedFieldDefinition.fieldMetadataId,
-              isVisible: shouldShowFieldMetadataItem,
-            });
-          },
+              draftRecordIndexFieldDefinitions.push({
+                ...correspondingAvailableColumnDefinition,
+                fieldMetadataId: updatedFieldDefinition.fieldMetadataId,
+                isVisible: shouldShowFieldMetadataItem,
+              });
+            },
+          ),
         );
 
-        // TODO: remove after refactor
-        setRecordIndexFieldDefinitions(modifiedRecordIndexFieldDefinitions);
+        await saveViewFields([mapRecordFieldToViewField(recordFieldToUpsert)]);
       } else {
         updateRecordField(corresponingRecordField.id, {
           isVisible: shouldShowFieldMetadataItem,
@@ -221,33 +224,35 @@ export const useObjectOptionsForBoard = ({
           isVisible: shouldShowFieldMetadataItem,
         };
 
-        saveViewFields([mapRecordFieldToViewField(updatedRecordField)]);
+        // TODO: remove after refactor
+        setRecordIndexFieldDefinitions((previousRecordIndexFieldDefinitions) =>
+          produce(
+            previousRecordIndexFieldDefinitions,
+            (draftRecordIndexFieldDefinitions) => {
+              const indexToModify = draftRecordIndexFieldDefinitions.findIndex(
+                (recordIndexFieldDefinitionToModify) =>
+                  recordIndexFieldDefinitionToModify.fieldMetadataId ===
+                  updatedRecordField.fieldMetadataItemId,
+              );
 
-        const modifiedRecordIndexFieldDefinitions = produce(
-          recordIndexFieldDefinitions,
-          (draftRecordIndexFieldDefinitions) => {
-            const indexToModify = draftRecordIndexFieldDefinitions.findIndex(
-              (recordIndexFieldDefinitionToModify) =>
-                recordIndexFieldDefinitionToModify.fieldMetadataId ===
-                updatedRecordField.fieldMetadataItemId,
-            );
-
-            draftRecordIndexFieldDefinitions[indexToModify].isVisible =
-              shouldShowFieldMetadataItem;
-          },
+              if (indexToModify !== -1) {
+                draftRecordIndexFieldDefinitions[indexToModify].isVisible =
+                  shouldShowFieldMetadataItem;
+              }
+            },
+          ),
         );
 
-        // TODO: remove after refactor
-        setRecordIndexFieldDefinitions(modifiedRecordIndexFieldDefinitions);
+        await saveViewFields([mapRecordFieldToViewField(updatedRecordField)]);
       }
     },
     [
-      currentRecordFields,
+      currentRecordFieldsCallbackState,
       updateRecordField,
       upsertRecordField,
       setRecordIndexFieldDefinitions,
       saveViewFields,
-      recordIndexFieldDefinitions,
+      store,
       availableColumnDefinitions,
     ],
   );

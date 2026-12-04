@@ -1,6 +1,7 @@
 import { contextStoreCurrentViewIdComponentState } from '@/context-store/states/contextStoreCurrentViewIdComponentState';
 import { ContextStoreComponentInstanceContext } from '@/context-store/states/contexts/ContextStoreComponentInstanceContext';
 import { useSaveCurrentViewFields } from '@/views/hooks/useSaveCurrentViewFields';
+import { pendingViewFieldSaveCountFamilyState } from '@/views/states/pendingViewFieldSaveCountFamilyState';
 import { type ViewField } from '@/views/types/ViewField';
 import { act, renderHook } from '@testing-library/react';
 import { createStore, Provider as JotaiProvider } from 'jotai';
@@ -296,5 +297,82 @@ describe('useSaveCurrentViewFields', () => {
     ]);
 
     expect(isSaved).toBe(false);
+  });
+
+  it('serializes overlapping saves for the same view so rapid toggles diff against updated state', async () => {
+    const store = createStore();
+    store.set(
+      contextStoreCurrentViewIdComponentState.atomFamily({
+        instanceId: CONTEXT_STORE_INSTANCE_ID,
+      }),
+      VIEW_ID,
+    );
+
+    const { result } = renderHook(() => useSaveCurrentViewFields(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <JotaiProvider store={store}>
+          <ContextStoreComponentInstanceContext.Provider
+            value={{ instanceId: CONTEXT_STORE_INSTANCE_ID }}
+          >
+            {children}
+          </ContextStoreComponentInstanceContext.Provider>
+        </JotaiProvider>
+      ),
+    });
+
+    let resolveFirstUpdate!: (value: { status: 'successful' }) => void;
+    performViewFieldApiUpdateMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirstUpdate = (value) => {
+            mockGetViewFromState.mockReturnValue({
+              id: VIEW_ID,
+              viewFields: [{ ...scopedViewField, isVisible: false }],
+            });
+            resolve(value);
+          };
+        }),
+    );
+
+    let firstSavePromise!: Promise<boolean>;
+    let secondSavePromise!: Promise<boolean>;
+
+    act(() => {
+      firstSavePromise = result.current.saveViewFields([
+        { ...scopedViewField, isVisible: false },
+      ]);
+      secondSavePromise = result.current.saveViewFields([
+        { ...scopedViewField, isVisible: true },
+      ]);
+    });
+
+    await Promise.resolve();
+
+    expect(
+      store.get(pendingViewFieldSaveCountFamilyState.atomFamily(VIEW_ID)),
+    ).toBe(2);
+    expect(performViewFieldApiUpdateMock).toHaveBeenCalledTimes(1);
+
+    resolveFirstUpdate({ status: 'successful' });
+
+    const [firstSaved, secondSaved] = await Promise.all([
+      firstSavePromise,
+      secondSavePromise,
+    ]);
+
+    expect(firstSaved).toBe(true);
+    expect(secondSaved).toBe(true);
+    expect(
+      store.get(pendingViewFieldSaveCountFamilyState.atomFamily(VIEW_ID)),
+    ).toBe(0);
+    expect(performViewFieldApiUpdateMock).toHaveBeenCalledTimes(2);
+    expect(performViewFieldApiUpdateMock).toHaveBeenNthCalledWith(2, [
+      {
+        input: {
+          id: scopedViewField.id,
+          update: expect.objectContaining({ isVisible: true }),
+        },
+      },
+    ]);
   });
 });

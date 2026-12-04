@@ -2,11 +2,13 @@ import { useUpdateRecordField } from '@/object-record/record-field/hooks/useUpda
 import { useUpsertRecordField } from '@/object-record/record-field/hooks/useUpsertRecordField';
 import { currentRecordFieldsComponentState } from '@/object-record/record-field/states/currentRecordFieldsComponentState';
 import { type RecordField } from '@/object-record/record-field/types/RecordField';
-import { useAtomComponentStateValue } from '@/ui/utilities/state/jotai/hooks/useAtomComponentStateValue';
-import { useSaveCurrentViewFields } from '@/views/hooks/useSaveCurrentViewFields';
 import { buildAddedRecordField } from '@/object-record/record-field/utils/buildAddedRecordField';
 import { findCanonicalRecordField } from '@/object-record/record-field/utils/findCanonicalRecordField';
+import { useAtomComponentStateCallbackState } from '@/ui/utilities/state/jotai/hooks/useAtomComponentStateCallbackState';
+import { useSaveCurrentViewFields } from '@/views/hooks/useSaveCurrentViewFields';
 import { mapRecordFieldToViewField } from '@/views/utils/mapRecordFieldToViewField';
+import { useStore } from 'jotai';
+import { useCallback } from 'react';
 import { isDefined } from 'twenty-shared/utils';
 import { v4 } from 'uuid';
 import { sortByProperty } from '~/utils/array/sortByProperty';
@@ -14,7 +16,8 @@ import { sortByProperty } from '~/utils/array/sortByProperty';
 export const useChangeRecordFieldVisibility = (
   recordFieldComponentInstanceId?: string,
 ) => {
-  const currentRecordFields = useAtomComponentStateValue(
+  const store = useStore();
+  const currentRecordFieldsCallbackState = useAtomComponentStateCallbackState(
     currentRecordFieldsComponentState,
     recordFieldComponentInstanceId,
   );
@@ -28,76 +31,93 @@ export const useChangeRecordFieldVisibility = (
 
   const { saveViewFields } = useSaveCurrentViewFields();
 
-  const getLastPosition = () =>
-    currentRecordFields.toSorted(sortByProperty('position', 'desc'))?.[0]
-      ?.position ?? 0;
+  const changeRecordFieldVisibility = useCallback(
+    async ({
+      fieldMetadataId,
+      recordFieldId,
+      isVisible,
+    }: {
+      fieldMetadataId: string;
+      recordFieldId?: string;
+      isVisible: boolean;
+    }) => {
+      const currentRecordFields = store.get(currentRecordFieldsCallbackState);
+      const lastPosition =
+        currentRecordFields.toSorted(sortByProperty('position', 'desc'))?.[0]
+          ?.position ?? 0;
 
-  const changeRecordFieldVisibility = async ({
-    fieldMetadataId,
-    recordFieldId,
-    isVisible,
-  }: {
-    fieldMetadataId: string;
-    recordFieldId?: string;
-    isVisible: boolean;
-  }) => {
-    const lastPosition = getLastPosition();
+      const shouldShowFieldMetadataItem = isVisible === true;
+      const correspondingRecordField = isDefined(recordFieldId)
+        ? currentRecordFields.find(
+            (recordFieldToFind) => recordFieldToFind.id === recordFieldId,
+          )
+        : findCanonicalRecordField({
+            recordFields: currentRecordFields,
+            fieldMetadataItemId: fieldMetadataId,
+          });
 
-    const shouldShowFieldMetadataItem = isVisible === true;
-    const correspondingRecordField = isDefined(recordFieldId)
-      ? currentRecordFields.find(
-          (recordFieldToFind) => recordFieldToFind.id === recordFieldId,
-        )
-      : findCanonicalRecordField({
-          recordFields: currentRecordFields,
+      const noExistingRecordField = !isDefined(correspondingRecordField);
+
+      if (noExistingRecordField) {
+        const recordFieldToUpsert: RecordField = {
+          id: v4(),
           fieldMetadataItemId: fieldMetadataId,
+          size: 100,
+          isVisible: shouldShowFieldMetadataItem,
+          position: lastPosition + 1,
+        };
+
+        upsertRecordField(recordFieldToUpsert);
+
+        await saveViewFields([mapRecordFieldToViewField(recordFieldToUpsert)]);
+      } else {
+        updateRecordField(correspondingRecordField.id, {
+          isVisible: shouldShowFieldMetadataItem,
         });
 
-    const noExistingRecordField = !isDefined(correspondingRecordField);
+        const updatedRecordField: RecordField = {
+          ...correspondingRecordField,
+          isVisible: shouldShowFieldMetadataItem,
+        };
 
-    if (noExistingRecordField) {
-      const recordFieldToUpsert: RecordField = {
-        id: v4(),
+        await saveViewFields([mapRecordFieldToViewField(updatedRecordField)]);
+      }
+    },
+    [
+      currentRecordFieldsCallbackState,
+      saveViewFields,
+      store,
+      updateRecordField,
+      upsertRecordField,
+    ],
+  );
+
+  const addLookupRecordField = useCallback(
+    async ({
+      fieldMetadataId,
+      relationTargetFieldMetadataId,
+    }: {
+      fieldMetadataId: string;
+      relationTargetFieldMetadataId: string;
+    }) => {
+      const currentRecordFields = store.get(currentRecordFieldsCallbackState);
+      const lookupRecordField = buildAddedRecordField({
+        currentRecordFields,
         fieldMetadataItemId: fieldMetadataId,
-        size: 100,
-        isVisible: shouldShowFieldMetadataItem,
-        position: lastPosition + 1,
-      };
-
-      upsertRecordField(recordFieldToUpsert);
-
-      await saveViewFields([mapRecordFieldToViewField(recordFieldToUpsert)]);
-    } else {
-      updateRecordField(correspondingRecordField.id, {
-        isVisible: shouldShowFieldMetadataItem,
+        relationTargetFieldMetadataId,
       });
 
-      const updatedRecordField: RecordField = {
-        ...correspondingRecordField,
-        isVisible: shouldShowFieldMetadataItem,
-      };
+      upsertRecordField(lookupRecordField);
 
-      saveViewFields([mapRecordFieldToViewField(updatedRecordField)]);
-    }
-  };
-
-  const addLookupRecordField = async ({
-    fieldMetadataId,
-    relationTargetFieldMetadataId,
-  }: {
-    fieldMetadataId: string;
-    relationTargetFieldMetadataId: string;
-  }) => {
-    const lookupRecordField = buildAddedRecordField({
-      currentRecordFields,
-      fieldMetadataItemId: fieldMetadataId,
-      relationTargetFieldMetadataId,
-    });
-
-    upsertRecordField(lookupRecordField);
-
-    await saveViewFields([mapRecordFieldToViewField(lookupRecordField)]);
-  };
+      await saveViewFields([mapRecordFieldToViewField(lookupRecordField)]);
+    },
+    [
+      currentRecordFieldsCallbackState,
+      saveViewFields,
+      store,
+      upsertRecordField,
+    ],
+  );
 
   return {
     changeRecordFieldVisibility,

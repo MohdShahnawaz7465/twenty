@@ -65,7 +65,7 @@ export const ViewFieldsSearchDropdownSection = ({
   );
 
   return (
-    <DropdownMenuItemsContainer>
+    <DropdownMenuItemsContainer hasMaxHeight>
       {filteredFields.length > 0 ? (
         filteredFields.map((fieldMetadataItem) => {
           const isVisible = isDefined(
